@@ -1,18 +1,27 @@
 package com.example.notes;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:test")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.datasource.url=jdbc:h2:mem:test")
 @AutoConfigureMockMvc
 @Transactional
 class NotesApiApplicationTests {
@@ -97,6 +106,20 @@ class NotesApiApplicationTests {
         mvc.perform(get(NOTES).with(httpBasic("alice", "bad"))).andExpect(status().isUnauthorized());
         mvc.perform(post(NOTES).with(httpBasic("alice", "alice-demo"))
                         .contentType(APPLICATION_JSON).content(NEW)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void missingWriteHeaderRemainsForbiddenAfterServletErrorDispatch(@LocalServerPort int port) throws Exception {
+        // MockMvc does not run the container's error dispatch.
+        String credentials = Base64.getEncoder().encodeToString("alice:alice-demo".getBytes(StandardCharsets.UTF_8));
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + NOTES))
+                .header("Authorization", "Basic " + credentials)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(NEW))
+                .build();
+        try (var client = HttpClient.newHttpClient()) {
+            assertEquals(403, client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
     }
 
     @Test
