@@ -84,11 +84,11 @@ Invalid fields return `400`, missing or invalid credentials return `401`, and a 
 
 1. **Team isolation.** The service checks membership for each note operation, then looks up notes by both team ID and note ID. This costs one extra query. It also means Bob cannot edit an Engineering note through a Design URL, even though he belongs to both teams.
 2. **Concurrent edits.** A client can spend minutes drafting an edit without holding a database lock. The service compares the submitted version with the stored version. JPA's `@Version` catches a second writer who commits between that check and the database write. The service flushes the update before returning the new version. Clients handle conflicts explicitly.
-3. **Local storage.** File-backed H2 lets one service instance host several teams without Docker or an external database. Notes survive normal restarts. A forced shutdown immediately after a write can lose a recent change, so this configuration is for local evaluation.
+3. **Local storage.** File-backed H2 lets one service instance host several teams without Docker or an external database. Notes survive normal restarts. With the default write delay, stopping the process immediately after a successful edit could bring back the previous version on restart. I set `WRITE_DELAY=0` so H2 flushes at commit. This adds disk I/O to writes, a reasonable tradeoff for small teams.
 
 ## Verification and next steps
 
-The tests exercise shared edits, team isolation, stale updates and deletes, authentication, validation and pagination against H2. One test sends a real HTTP request because MockMvc alone missed a case where the server returned `401` instead of `403` for a missing write header.
+The tests exercise shared edits, team isolation, stale updates and deletes, authentication, validation and pagination against in-memory H2. A temporary file database verifies the write delay setting. One test sends a real HTTP request because MockMvc alone missed a case where the server returned `401` instead of `403` for a missing write header.
 
 With more time, I would prioritize three changes.
 
