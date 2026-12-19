@@ -79,9 +79,17 @@ class NotesApiApplicationTests {
 
     @Test
     void memberOfBothTeamsCannotUseTheWrongTeamPath() throws Exception {
-        String path = createNote().replace("/teams/1/", "/teams/2/");
+        String original = createNote();
+        String path = original.replace("/teams/1/", "/teams/2/");
         var bob = httpBasic("bob", "bob-demo");
         mvc.perform(get(path).with(bob)).andExpect(status().isNotFound());
+        mvc.perform(put(path).with(bob).header(CLIENT, "1").contentType(APPLICATION_JSON).content(EDIT))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(path + "?version=0").with(bob).header(CLIENT, "1"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get(original).with(bob)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").value("First"))
+                .andExpect(jsonPath("$.version").value(0));
         mvc.perform(get("/teams/2/notes").with(bob)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
     }
@@ -90,7 +98,8 @@ class NotesApiApplicationTests {
     void staleWriteAndDeletePreserveTheWinningEdit() throws Exception {
         String path = createNote();
         var alice = httpBasic("alice", "alice-demo");
-        mvc.perform(put(path).with(alice).header(CLIENT, "1").contentType(APPLICATION_JSON).content(EDIT))
+        mvc.perform(put(path).with(httpBasic("bob", "bob-demo")).header(CLIENT, "1")
+                        .contentType(APPLICATION_JSON).content(EDIT))
                 .andExpect(status().isOk());
         mvc.perform(put(path).with(alice).header(CLIENT, "1").contentType(APPLICATION_JSON)
                         .content(EDIT.replace("Second", "Lost")))
@@ -98,6 +107,16 @@ class NotesApiApplicationTests {
         mvc.perform(delete(path + "?version=0").with(alice).header(CLIENT, "1"))
                 .andExpect(status().isConflict());
         mvc.perform(get(path).with(alice)).andExpect(jsonPath("$.content").value("Second"));
+    }
+
+    @Test
+    void deleteRequiresAnExplicitVersionEvenForANewNote() throws Exception {
+        String path = createNote();
+        var alice = httpBasic("alice", "alice-demo");
+        mvc.perform(delete(path).with(alice).header(CLIENT, "1"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(path).with(alice)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(0));
     }
 
     @Test
@@ -123,7 +142,7 @@ class NotesApiApplicationTests {
     }
 
     @Test
-    void validatesInputAndBoundsPages() throws Exception {
+    void rejectsInvalidNoteInput() throws Exception {
         var alice = httpBasic("alice", "alice-demo");
         mvc.perform(post(NOTES).with(alice).header(CLIENT, "1").contentType(APPLICATION_JSON)
                         .content(NEW.replace("Draft", ""))).andExpect(status().isBadRequest());
@@ -132,6 +151,12 @@ class NotesApiApplicationTests {
                 .andExpect(status().isBadRequest());
         mvc.perform(put(path).with(alice).header(CLIENT, "1").contentType(APPLICATION_JSON)
                         .content(EDIT.replace("0", "0.5"))).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void boundsPagesAndReturnsAnEmptyPagePastTheEnd() throws Exception {
+        var alice = httpBasic("alice", "alice-demo");
+        createNote();
         mvc.perform(get(NOTES + "?size=101").with(alice)).andExpect(status().isBadRequest());
         mvc.perform(get(NOTES + "?size=1").with(alice)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].title").value("Draft"));
