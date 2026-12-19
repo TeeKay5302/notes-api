@@ -1,23 +1,31 @@
 # Team Notes API
 
-A small team shares one collection of notes. Every member can create, read, edit and delete any note in that team. The original author stays on the note after a teammate edits it.
+A Spring Boot REST service for small teams. Each team has its own collection of notes. Any member can create, read, edit or delete a note. Edits preserve the original author. If two people edit the same version, the first save wins and the other person receives a conflict.
 
 ## Run locally
 
-Use JDK 21 and the checked-in Maven wrapper. The first build downloads Maven and dependencies. No database server is required.
+Use JDK 21. The Maven wrapper downloads Maven and the project dependencies on the first build. No separate database installation is needed.
 
 | From the repository root | Windows PowerShell | Linux or macOS |
 | --- | --- | --- |
 | Build and run tests | `.\mvnw.cmd clean verify` | `./mvnw clean verify` |
 | Start the API | `.\mvnw.cmd spring-boot:run` | `./mvnw spring-boot:run` |
 
-Set `JAVA_HOME` to your JDK if Java is missing from PATH. For a local JDK in `.jdk`, use `$env:JAVA_HOME = "$PWD\.jdk"` in PowerShell. The JDK itself is excluded from Git.
+If Java is missing from your path, set `JAVA_HOME` to the JDK directory. The service listens on `http://127.0.0.1:8080`. If port 8080 is busy, set `$env:SERVER_PORT = '18080'` in PowerShell or `export SERVER_PORT=18080` in a Unix shell before starting. Use the same port in the example below.
 
-The service listens on http://127.0.0.1:8080. If that port is busy, set the `SERVER_PORT` environment variable before starting and update the example URL. Run from the same directory to reopen the same database. Tests use a separate in-memory database.
+Notes persist in `./data` relative to the working directory. Start the service from the same directory to reopen the database. Tests use a separate in-memory database.
 
-### Try a shared edit in PowerShell
+## Try a shared edit
 
-Start the app, then use a second terminal. These commands use the ID and version returned by the server.
+The demo accounts are for local use only. They use HTTP Basic authentication and have fixed memberships.
+
+| Username | Password | Teams |
+| --- | --- | --- |
+| alice | alice-demo | Engineering (1) |
+| bob | bob-demo | Engineering (1), Design (2) |
+| carol | carol-demo | Design (2) |
+
+In a second PowerShell terminal, have Alice create an Engineering note and Bob edit it.
 
 ```powershell
 $base = 'http://127.0.0.1:8080'
@@ -25,54 +33,67 @@ function Get-DemoHeaders($name) {
     $token = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${name}:${name}-demo"))
     return @{ Authorization = "Basic $token"; 'X-Notes-Client' = '1' }
 }
+
 $alice = Get-DemoHeaders alice
 $bob = Get-DemoHeaders bob
 Invoke-RestMethod "$base/teams" -Headers $alice
+
 $notes = "$base/teams/1/notes"
-$note = Invoke-RestMethod $notes -Method Post -Headers $alice -ContentType application/json -Body '{"title":"Release","content":"Draft"}'
+$draft = @{ title = 'Release'; content = 'Draft' } | ConvertTo-Json
+$note = Invoke-RestMethod $notes -Method Post -Headers $alice -ContentType application/json -Body $draft
 $url = "$notes/$($note.id)"
-$edit = @{ title='Release'; content='Reviewed'; version=$note.version } | ConvertTo-Json
+
+$edit = @{ title = 'Release'; content = 'Reviewed'; version = $note.version } | ConvertTo-Json
 $updated = Invoke-RestMethod $url -Method Put -Headers $bob -ContentType application/json -Body $edit
 Invoke-RestMethod $url -Headers $alice
+```
+
+Alice should see `content` set to `Reviewed`, `author` set to `alice` and `version` set to `1`. To check conflict handling, resend the original edit. This optional step intentionally returns `409 Conflict` because `$edit` still carries version 0.
+
+```powershell
+Invoke-RestMethod $url -Method Put -Headers $bob -ContentType application/json -Body $edit
+```
+
+Delete the sample note using the version from Bob's successful edit.
+
+```powershell
 Invoke-RestMethod "$($url)?version=$($updated.version)" -Headers $alice -Method Delete
 ```
 
-Alice should see the content `Reviewed`, author `alice` and version `1` before the delete. Repeat the PUT with the original body before deleting to reproduce a stale edit (409).
-
 ## HTTP contract
 
-Use HTTP Basic for all requests. Include `X-Notes-Client: 1` on writes and use `application/json` for POST and PUT. The custom header prevents ordinary cross-origin form submissions while cross-origin access is disabled. It is public and provides no authentication.
-
-| Demo login | Password | Teams |
-| --- | --- | --- |
-| alice | alice-demo | 1 Engineering |
-| bob | bob-demo | 1 Engineering, 2 Design |
-| carol | carol-demo | 2 Design |
+Authenticate every request. Include `X-Notes-Client: 1` on writes and use `application/json` for POST and PUT. Ordinary cross-origin HTML forms cannot set the custom header. The header is public and does not identify the caller.
 
 | Method | Path | Success |
 | --- | --- | --- |
 | GET | `/teams` | 200, caller's teams |
-| GET | `/teams/{teamId}/notes?page=0&size=20` | 200, array ordered by latest edit then descending ID |
-| POST | `/teams/{teamId}/notes` | 201, note and Location header |
+| GET | `/teams/{teamId}/notes?page=0&size=20` | 200, most recently edited first, then highest ID |
+| POST | `/teams/{teamId}/notes` | 201, note and `Location` header |
 | GET | `/teams/{teamId}/notes/{id}` | 200, note |
 | PUT | `/teams/{teamId}/notes/{id}` | 200, updated note |
-| DELETE | `/teams/{teamId}/notes/{id}?version=1` | 204, empty response |
+| DELETE | `/teams/{teamId}/notes/{id}?version={version}` | 204, empty response |
 
-- POST requires a nonblank `title` (up to 200 characters before trimming) and `content` (up to 20,000 characters, empty allowed). PUT replaces both and requires the last observed nonnegative integer `version`.
-- Each note also includes `id`, `teamId`, `author`, `createdAt` and `updatedAt`. Timestamps are UTC. New notes start at version 0.
-- Page numbers start at 0 and are capped at 1,000,000. Size defaults to 20 and accepts 1–100. Concurrent edits can move notes between pages.
-- Expect 400 for invalid fields, 401 for missing or invalid credentials, 403 for a missing write header, and 404 for inaccessible teams or missing notes. A stale version returns 409. Fetch the latest note and reconcile changes before retrying.
+- POST requires a nonblank `title` (up to 200 characters before trimming) and `content` (up to 20,000 characters, empty allowed).
+- Each note includes `id`, `teamId`, `author`, `title`, `content`, UTC timestamps `createdAt` and `updatedAt`, and a `version` starting at 0.
+- PUT replaces both text fields. Send the last version you read in the PUT body or as the DELETE query parameter.
+- Pages start at 0 and go up to 1,000,000. Page size defaults to 20 and accepts 1–100. Edits can move notes between pages.
+
+Invalid fields return `400`, missing or invalid credentials return `401`, and a missing write header returns `403`. Inaccessible teams and missing notes return `404`. On `409`, fetch the latest note and reconcile the changes before retrying.
 
 ## Design decisions
 
-1. **Enforce sharing at the team boundary.** The service checks membership using the authenticated username and scopes note lookups by both team and note ID. Even Bob, who belongs to both teams, cannot address a team 1 note through team 2. This costs one membership query per operation. A 404 keeps private team existence hidden.
-2. **Protect edits without holding locks while people type.** The submitted version catches edits made since the client last read the note. JPA's version column catches writes that race after that check. Flushing before returning the response gives the client the new version. Clients must resolve conflicts themselves.
-3. **Use file-backed H2 for a self-contained demo.** Reviewers can run the service with Java and the Maven wrapper, without provisioning a database or starting Docker. One app instance can serve multiple teams from the same local database in `./data`; team isolation comes from membership checks, not separate databases. The tradeoff is that storage lives with that instance. Notes survive normal restarts, but a forced process kill immediately after a successful write can lose the latest change. I would not deploy this configuration for production data.
+1. **Team isolation.** The service checks membership for each note operation, then looks up notes by both team ID and note ID. This costs one extra query. It also means Bob cannot edit an Engineering note through a Design URL, even though he belongs to both teams.
+2. **Concurrent edits.** A client can spend minutes drafting an edit without holding a database lock. The service compares the submitted version with the stored version. JPA's `@Version` catches a second writer who commits between that check and the database write. The service flushes the update before returning the new version. Clients handle conflicts explicitly.
+3. **Local storage.** File-backed H2 lets one service instance host several teams without Docker or an external database. Notes survive normal restarts. A forced shutdown immediately after a write can lose a recent change, so this configuration is for local evaluation.
 
 ## Verification and next steps
 
-The integration tests exercise the MVC and security filters against H2. They cover collaboration, unauthorized access, team ID mismatches, stale writes and deletes, authentication, validation and pagination. A real HTTP regression test checks that a missing write header produces the documented 403.
+The tests exercise shared edits, team isolation, stale updates and deletes, authentication, validation and pagination against H2. One test sends a real HTTP request because MockMvc alone missed a case where the server returned `401` instead of `403` for a missing write header.
 
-- **Storage:** For a shared production deployment, use PostgreSQL so app instances share one authoritative database. Replace demo schema initialization with versioned migrations, configure backups and test restores, and rerun the integration tests against PostgreSQL. The current suite verifies H2, not PostgreSQL compatibility.
-- **Identity:** The loopback demo uses public sample passwords and a fixed team roster. Before deployment, remove those accounts and startup seeding, use an identity provider over HTTPS, and support membership changes.
-- **Collaboration:** Version checks prevent silent overwrites but do not merge concurrent edits. Add revision history and restore before relying on the service for important documents. Search, rich text and real-time editing are out of scope for this version.
+With more time, I would prioritize three changes.
+
+- **Storage.** Move to PostgreSQL for multiple service instances, replace startup SQL with versioned migrations, and test backup recovery. I would run the integration suite against PostgreSQL before switching.
+- **Identity.** Replace the demo accounts with an identity provider, require HTTPS and let teams manage membership.
+- **Recovery.** Keep revision history so members can restore a deleted note or recover an earlier edit. Version checks prevent stale writes but cannot undo an intentional save.
+
+Search, rich text and real-time editing are outside the scope of this version.
