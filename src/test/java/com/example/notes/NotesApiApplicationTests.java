@@ -12,7 +12,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:test")
 @AutoConfigureMockMvc
 @Transactional
 class NotesApiApplicationTests {
@@ -107,6 +107,8 @@ class NotesApiApplicationTests {
         String path = createNote();
         mvc.perform(put(path).with(alice).header(CLIENT, "1").contentType(APPLICATION_JSON).content(NEW))
                 .andExpect(status().isBadRequest());
+        mvc.perform(put(path).with(alice).header(CLIENT, "1").contentType(APPLICATION_JSON)
+                        .content(EDIT.replace("0", "0.5"))).andExpect(status().isBadRequest());
         mvc.perform(get(NOTES + "?size=101").with(alice)).andExpect(status().isBadRequest());
         mvc.perform(get(NOTES + "?size=1").with(alice)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].title").value("Draft"));
